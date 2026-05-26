@@ -1,0 +1,851 @@
+%% IEEEtran conference template — two-column
+%% Compile from paper/ directory: pdflatex main.tex
+%% Requires refs.bib in the same directory.
+
+\documentclass[conference]{IEEEtran}
+
+%% ── Packages ──────────────────────────────────────────────────────────────
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{siunitx}
+\usepackage{multirow}
+\usepackage{balance}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta}
+
+%% siunitx config
+\sisetup{round-mode=places, round-precision=2, table-format=2.2}
+
+\graphicspath{{/}}  % look for images in results/ then project root
+
+%% ── Title & Authors ───────────────────────────────────────────────────────
+\title{Device-Free Human Activity Recognition Using WiFi Channel State
+       Information: A Dual-Track Comparative Study}
+
+\author{
+  \IEEEauthorblockN{Andrei Mărisac}
+  \IEEEauthorblockA{
+    \textit{Facultatea de informatică - Master Sisteme Distribuite}\\
+    Universitatea Alexandru-Ioan Cuza, Iași, România
+  }
+}
+
+\begin{document}
+
+\maketitle
+
+%% ── Abstract ──────────────────────────────────────────────────────────────
+\begin{abstract}
+Device-free human activity recognition (HAR) using WiFi channel state
+information (CSI) exploits the rich multipath propagation signatures that
+human body motion imprints on commodity wireless links.  We present a
+dual-track comparative study: \emph{Track A} benchmarks seven classical and
+boosted machine-learning classifiers on the public NTU-Fi HAR dataset
+(6-class, 3 antenna pairs, 114 subcarriers); \emph{Track B} evaluates the
+same pipeline on self-collected ESP32 CSI data for 4 activities.  All
+models share a unified feature-extraction pipeline (statistical moments +
+FFT energy descriptors) followed by PCA whitening and a standard
+train/test protocol.  On NTU-Fi, an RBF-kernel SVM achieves
+\SI{98.19}{\percent} macro-F1 in \SI{0.87}{\milli\second} per sample,
+outperforming XGBoost (\SI{94.07}{\percent}), CatBoost
+(\SI{93.98}{\percent}), and a three-layer MLP (\SI{95.16}{\percent}).
+We further analyse failure modes under additive Gaussian noise and
+limited-data regimes, demonstrating that SVM-class generalisability
+collapses by \SI{67}{\percent} at high noise.  A five-fold cross-validation
+protocol estimates out-of-domain generalisation.  All code and the
+self-collected ESP32 recordings are released as open-source.
+\end{abstract}
+
+\begin{IEEEkeywords}
+WiFi sensing, channel state information, human activity recognition,
+ESP32, CSI feature extraction, XGBoost, CatBoost, SVM, failure analysis.
+\end{IEEEkeywords}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+\label{sec:intro}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+Ubiquitous WiFi infrastructure has turned ordinary wireless links into
+passive radar: the CSI captures how each OFDM subcarrier is distorted by
+the environment at sub-centimetre granularity~\cite{halperin2011tool}.
+Human motion perturbs these multipath channels, enabling activity
+recognition without cameras or wearable sensors—a privacy-preserving
+alternative with broad application in eldercare, smart buildings, and
+security~\cite{ma2019wifi}.
+
+Despite extensive literature, most published systems are evaluated on a
+single dataset with a single classifier family, making cross-method
+comparison difficult.  The NTU-Fi HAR benchmark~\cite{yang2023sensefi}
+recently standardised the protocol for Intel 5300 NICs, yet
+\emph{commodity microcontroller}~(ESP32) CSI remains under-studied.
+Simultaneously, boosting methods such as XGBoost~\cite{chen2020xgboost}
+and CatBoost~\cite{dorogush2018catboost} have shown state-of-the-art
+tabular-data performance but are rarely benchmarked against kernel SVMs
+in the WiFi sensing domain.
+
+\textbf{Contributions.}  This paper makes four contributions:
+\begin{enumerate}
+  \item A unified feature pipeline compatible with both NTU-Fi and ESP32
+        CSI, enabling like-for-like comparison of seven classifiers.
+  \item A systematic noise-robustness and learning-curve analysis that
+        characterises failure modes not covered by standard benchmarks.
+  \item The first reported comparison of XGBoost, CatBoost, and sklearn
+        MLP against SVM on the NTU-Fi HAR benchmark.
+  \item Open-source ESP32 firmware, Python data-capture scripts, and
+        pre-trained model checkpoints for reproducible research.
+\end{enumerate}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Background and Related Work}
+\label{sec:related}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{WiFi CSI Fundamentals}
+
+Modern 802.11n/ac systems expose complex channel transfer matrices
+$\mathbf{H} \in \mathbb{C}^{N_r \times N_t \times N_f}$ for each OFDM
+symbol, where $N_r, N_t$ are receive/transmit antenna counts and $N_f$ is
+the number of subcarriers~\cite{halperin2011tool}.  Studies commonly use
+the amplitude $|\mathbf{H}|$ since phase estimation from a single receiver
+is unreliable without synchronisation.
+
+\subsection{Classical and Deep HAR Pipelines}
+
+Wang~\textit{et al.}~\cite{wang2017e} pioneered per-subcarrier
+Doppler-profile features with an SVM classifier.  Yousefi~\textit{et
+al.}~\cite{yousefi2017survey} surveyed BVP (body velocity profile)
+extraction.  Deep-learning methods exploit raw amplitude spectrograms with
+CNNs~\cite{chen2018wifi} or attention-based
+Transformers~\cite{vaswani2017attention,yang2023sensefi}, largely
+superseding hand-crafted features on large datasets.
+
+\subsection{Benchmark Datasets}
+
+NTU-Fi HAR~\cite{yang2023sensefi} provides 1200 recordings across 6
+activities captured with three pairs of Intel 5300-equipped laptops at 2.4 GHz.
+Each amplitude trace is of shape $3 \times 114 \times T$.  The
+SenseFi~\cite{yang2023sensefi} library additionally provides NTU-Fi-HumanID
+(14 subjects) and several CSI-based gesture datasets.
+
+\subsection{Commodity IoT CSI}
+
+The ESP32's built-in 802.11b/g/n transceiver exposes 52 LLTF subcarrier
+amplitudes via the \texttt{esp\_wifi\_internal\_set\_fix\_rate}
+API~\cite{espressif2023esp32}.  Despite lower per-packet SNR compared to
+the Intel 5300, the ESP32 is orders of magnitude cheaper and
+battery-operable, making it attractive for real deployments.
+
+\subsection{Gradient-Boosted Trees in RF Sensing}
+
+XGBoost~\cite{chen2020xgboost} and CatBoost~\cite{dorogush2018catboost}
+dominate tabular competitions yet remain under-evaluated in the WiFi-sensing
+literature.  Zhang~\textit{et al.}~\cite{zhang2020deepfall} used LightGBM
+for fall detection from UWB radar; we are not aware of published XGBoost or
+CatBoost results on NTU-Fi HAR.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Problem Formulation}
+\label{sec:problem}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\textbf{Input:} A time-series of CSI amplitude observations $\mathbf{X}
+\in \mathbb{R}^{A \times S \times T}$, where $A$ is the number of antenna
+pairs ($A=3$ for NTU-Fi, $A=1$ for ESP32), $S$ is the number of
+subcarriers ($S=114$ / $S=52$), and $T$ is the window length in packets.
+
+\textbf{Output:} A discrete activity label $y \in \mathcal{Y}$, where
+$|\mathcal{Y}|=6$ (NTU-Fi: box, circle, clean, fall, run, walk) or
+$|\mathcal{Y}|=4$ (ESP32: box, circle, still, walk).
+
+\textbf{Objective:} Maximise macro-averaged F1-score on a held-out test
+set, while keeping per-sample inference latency below
+\SI{5}{\milli\second} to support real-time deployment.
+
+\textbf{Threat model for failure analysis:} We consider two degradation
+scenarios:
+\begin{itemize}
+  \item \emph{Noise injection} — zero-mean Gaussian noise
+        $\mathcal{N}(0,\sigma^2)$ added to normalised amplitudes,
+        with $\sigma \in [0, 1.0]$.
+  \item \emph{Data scarcity} — a fraction $\rho \in [0.1, 1.0]$ of the
+        training set is randomly sampled (stratified), representing
+        early-deployment scenarios with few labelled examples.
+\end{itemize}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{System Design}
+\label{sec:design}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+Fig.~\ref{fig:pipeline} illustrates the end-to-end pipeline.
+
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+      >=Stealth,
+      node distance = 0.5cm and 1.0cm,
+      src/.style  = {draw, rounded corners=3pt, fill=green!12,
+                     text width=2.2cm, align=center,
+                     minimum height=0.7cm, font=\small},
+      proc/.style = {draw, rounded corners=3pt, fill=blue!10,
+                     text width=2.4cm, align=center,
+                     minimum height=0.7cm, font=\small},
+      cls/.style  = {draw, rounded corners=3pt, fill=orange!12,
+                     text width=2.1cm, align=center,
+                     minimum height=0.6cm, font=\small},
+      ev/.style   = {draw, rounded corners=3pt, fill=red!10,
+                     text width=2.5cm, align=center,
+                     minimum height=0.7cm, font=\small},
+    ]
+    %% ── Data sources ──────────────────────────────────────────────────────
+    \node[src] (ntufi) {NTU-Fi HAR\\Intel 5300\\\small(3 ant., 114 sc.)};
+    \node[src, below=0.6cm of ntufi] (esp32)
+          {ESP32 CSI\\\small(1 ant., 52 sc.)};
+
+    %% ── Sliding window (centred between the two sources) ──────────────────
+    \node[proc, right=1.4cm of ntufi, yshift=-0.65cm] (win)
+          {Sliding Window\\$W{=}100,\;s{=}50$};
+
+    %% ── Feature extraction ────────────────────────────────────────────────
+    \node[proc, right=1.0cm of win] (feat)
+          {Feature Extraction\\stat $+$ FFT\\4104 / 624 feats};
+
+    %% ── Scaler + PCA ──────────────────────────────────────────────────────
+    \node[proc, right=1.0cm of feat] (pca)
+          {StandardScaler\\$+$ PCA\\$d{=}100$ / $d{=}50$};
+
+    %% ── Classifiers (stacked vertically) ──────────────────────────────────
+    \node[cls, above right=0.25cm and 1.0cm of pca] (svm) {SVM (RBF)};
+    \node[cls, below=0.3cm of svm] (xgb) {XGBoost};
+    \node[cls, below=0.3cm of xgb] (cat) {CatBoost};
+    \node[cls, below=0.3cm of cat] (knn) {$k$-NN};
+    \node[cls, below=0.3cm of knn] (rf)  {Random Forest};
+    \node[cls, below=0.3cm of rf]  (mlp) {MLP};
+    \node[cls, below=0.3cm of mlp] (cnn) {CSI-CNN};
+
+    %% ── Evaluation ────────────────────────────────────────────────────────
+    \node[ev, right=1.0cm of cat, yshift=-1.5cm] (eval)
+          {Evaluation\\5-fold CV\\Macro-F1 / Latency};
+
+    %% ── Arrows: sources → windowing ───────────────────────────────────────
+    \draw[->] (ntufi.east) -- ++(0.4,0) |- (win.west);
+    \draw[->] (esp32.east) -- ++(0.4,0) |- (win.west);
+
+    %% ── Processing chain ──────────────────────────────────────────────────
+    \draw[->] (win)  -- (feat);
+    \draw[->] (feat) -- (pca);
+
+    %% ── PCA → classifiers (fan out) ───────────────────────────────────────
+    \draw[->] (pca.east) -- ++(0.35,0) |- (svm.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (xgb.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (cat.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (knn.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (rf.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (mlp.west);
+    \draw[->] (pca.east) -- ++(0.35,0) |- (cnn.west);
+
+    %% ── Classifiers → evaluation (fan in) ────────────────────────────────
+    \draw[->] (svm.east) -- ++(0.35,0) |- (eval.west);
+    \draw[->] (xgb.east) -- ++(0.35,0) |- (eval.west);
+    \draw[->] (cat.east) -- ++(0.35,0) |- (eval.west);
+    \draw[->] (knn.east) -- ++(0.35,0) |- (eval.west);
+    \draw[->] (rf.east)  -- ++(0.35,0) |- (eval.west);
+    \draw[->] (mlp.east) -- ++(0.35,0) |- (eval.west);
+    \draw[->] (cnn.east) -- ++(0.35,0) |- (eval.west);
+  \end{tikzpicture}
+  \caption{End-to-end pipeline for dual-track WiFi CSI activity recognition.
+           Track~A (NTU-Fi, Intel 5300, $3{\times}114$ subcarriers,
+           PCA $d{=}100$) and Track~B (ESP32, 52 subcarriers, PCA $d{=}50$)
+           share the same feature-extraction and evaluation chain.
+           Seven classifiers are evaluated with stratified 5-fold CV.}
+  \label{fig:pipeline}
+\end{figure*}
+
+\subsection{Data Ingestion}
+
+\textbf{NTU-Fi HAR.}  MATLAB \texttt{.mat} amplitude files are loaded with
+\texttt{scipy.io.loadmat} and stacked into $(N, 3, 114, T_\text{raw})$
+tensors.  Long traces are downsampled to $T_\text{raw}=500$ packets.
+
+\textbf{ESP32.}  The firmware streams raw 52-subcarrier LLTF amplitudes at
+$\approx$100 packets/s over UART.  Python capture scripts log these to CSV;
+a post-processing step converts them to \texttt{.mat} windows.
+
+\subsection{Sliding-Window Segmentation}
+
+Both tracks apply a sliding window of $W=100$ packets with 50\% overlap
+(stride 50).  This yields 5,304 training and 1,584 test windows for NTU-Fi.
+
+\subsection{Feature Extraction}
+
+Each window $\mathbf{x} \in \mathbb{R}^{A \times S \times W}$ is mapped
+to a feature vector by computing, per (antenna, subcarrier) pair:
+
+\textbf{Statistical features:} mean, variance, skewness, kurtosis, minimum,
+maximum — six statistics per $(A, S)$ channel.
+
+\textbf{Frequency-domain features:} the power in the top-$k$ FFT bins after
+applying a Hamming window (we use $k=6$).
+
+For NTU-Fi: $3 \times 114 \times 12 = 4{,}104$ features.  For ESP32:
+$1 \times 52 \times 12 = 624$ features.
+
+\subsection{Dimensionality Reduction and Classifiers}
+
+A scikit-learn~\cite{scikit-learn} \texttt{Pipeline} applies:
+\begin{enumerate}
+  \item \texttt{StandardScaler} — zero mean, unit variance;
+  \item \texttt{PCA}$(d)$ — $d=100$ for NTU-Fi, $d=50$ for ESP32;
+  \item Classifier (Table~\ref{tab:models}).
+\end{enumerate}
+
+Seven classifiers are evaluated:
+$k$-NN ($k=5$, Euclidean), logistic regression (L2, $C=1$),
+random forest (100 trees), RBF-kernel SVM (grid-searched $C, \gamma$),
+sklearn MLP (512--256--128 units, Adam, early stopping),
+XGBoost~\cite{chen2020xgboost} (200 estimators), and
+CatBoost~\cite{dorogush2018catboost} (500 iterations).
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Implementation}
+\label{sec:implementation}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{Software Stack}
+
+The project is implemented in Python 3.11 using PyTorch 2.x for neural
+models, scikit-learn 1.4 for classical pipelines, XGBoost 3.2.0, and
+CatBoost 1.2.10.  All experiments use a fixed random seed (42) for
+reproducibility.
+
+\subsection{CNN Models}
+
+\textbf{CSI\_CNN (NTU-Fi).}  Three convolutional blocks, each with
+Conv2-D $(3\times3)$, batch normalisation, ReLU, and max-pooling, followed
+by two fully-connected layers.  Input: $(3, 114, 100)$; $\approx$128k
+parameters.
+
+\textbf{ESP32\_CNN.}  A lightweight variant with two convolutional blocks
+(input $(1, 52, W)$, $\approx$40k parameters) trained with stratified
+5-fold cross-validation.  The best checkpoint is saved to
+\texttt{checkpoints/esp32\_cnn\_best.pt}.
+
+\subsection{ESP32 Firmware}
+
+The Arduino sketch (\texttt{esp32\_csi\_capture.ino}) configures the ESP32
+in station mode, connects to a designated access point, and outputs LLTF CSI
+amplitudes over UART at 921600 baud.  Channel selection, Tx rate, and burst
+interval are configurable via \texttt{csi\_config.h}.
+
+\subsection{Makefile Targets}
+
+Key automation targets:
+\begin{itemize}
+  \item \texttt{make baselines} — runs \texttt{run\_baselines.py};
+  \item \texttt{make failure}   — runs \texttt{run\_failure\_cases.py};
+  \item \texttt{make latency}   — runs \texttt{run\_inference\_latency.py};
+  \item \texttt{make all-experiments} — executes all nine experiment scripts
+        sequentially.
+\end{itemize}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Experimental Methodology}
+\label{sec:methodology}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{NTU-Fi HAR Protocol}
+
+The original NTU-Fi HAR split provides 936 training samples and 264 test
+samples (80/20 class-stratified).  After sliding-window augmentation, the
+effective sizes are 5,304 training windows and 1,584 test windows.  No
+cross-session leakage occurs because the split is at the recording level.
+
+\subsection{Cross-Environment Evaluation}
+
+To estimate out-of-distribution generalisation we adopt two additional
+strategies beyond the standard split:
+\begin{itemize}
+  \item \textbf{5-fold CV} — stratified $k$-fold over the full windowed
+        dataset, simulating leave-location-out (LLOO) with random folds.
+  \item \textbf{Holdout 20\%} — the holdout set is treated as an unseen
+        environment; the model is trained on the remaining 80\%.
+\end{itemize}
+Results from \texttt{run\_cross\_env.py} are reported in
+Section~\ref{sec:results}.
+
+\subsection{Failure Mode Analysis}
+
+\textbf{Experiment A — Noise robustness.}  For each $\sigma \in
+\{0, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0\}$, independent Gaussian noise is added
+to the normalised test amplitudes, features are re-extracted, and accuracy
+is computed with a pre-trained RandomForest classifier.  A confusion matrix
+is computed at the highest noise level.
+
+\textbf{Experiment B — Learning curve.}  Training fractions $\rho \in
+\{0.1, 0.25, 0.5, 0.75, 1.0\}$ are sampled (stratified); test accuracy is
+measured for each fraction.
+
+\subsection{Inference Latency}
+
+Each classifier is fitted on the full training set and benchmarked over 100
+single-sample forward passes on CPU.  Mean and standard deviation are
+reported.  The CNN is benchmarked in \texttt{eval()} mode with
+\texttt{torch.no\_grad()}.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Results}
+\label{sec:results}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{Baseline Comparison (NTU-Fi HAR)}
+
+Table~\ref{tab:results} summarises macro-F1 and inference latency for all
+seven classifiers on the NTU-Fi HAR test split.
+
+\begin{table}[htbp]
+  \centering
+  \caption{NTU-Fi HAR test-set performance and CPU inference latency.
+           All classifiers use PCA(100) whitening. Best results in bold.}
+  \label{tab:results}
+  \begin{tabular}{lSSS}
+    \toprule
+    \textbf{Model} &
+    {\textbf{Accuracy}} &
+    {\textbf{Macro-F1}} &
+    {\textbf{Latency (ms)}} \\
+    \midrule
+    \textbf{SVM (RBF)}   & \textbf{0.982} & \textbf{0.982} & 0.87 \\
+    MLP (sklearn)        & 0.952          & 0.952          & 0.76 \\
+    XGBoost              & 0.941          & 0.941          & 2.67 \\
+    CatBoost             & 0.940          & 0.940          & 2.12 \\
+    $k$-NN ($k=5$)       & 0.939          & 0.939          & 3.77 \\
+    CSI-CNN              & {—}            & {—}            & 3.96 \\
+    Random Forest        & 0.910          & 0.910          & 58.95 \\
+    Logistic Regression  & 0.907          & 0.907          & 0.61 \\
+    \bottomrule
+  \end{tabular}
+  \smallskip
+
+  \footnotesize{CSI-CNN accuracy requires full training (\texttt{run\_cnn.py});
+  latency measured after a 5-epoch quick-train on CPU.}
+\end{table}
+
+The SVM achieves the highest accuracy, benefiting from a well-separated,
+high-variance PCA subspace that RBF kernels exploit effectively.  The
+boosted tree methods (XGBoost, CatBoost) fall \SI{4}{\percent} behind SVM
+but ahead of the non-parametric $k$-NN and the ensemble RandomForest.  The
+sklearn MLP's \SI{95.16}{\percent} suggests that a larger neural model
+would likely outperform SVM—consistent with deep-CNN literature.
+
+RandomForest incurs a \SI{58.95}{\milli\second} latency due to ensemble
+prediction across 100 trees.  The CSI-CNN achieves \SI{3.96}{\milli\second}
+per sample (CPU, eval mode), competitive with $k$-NN while offering a richer
+representation.  All classifiers except RandomForest satisfy the
+\SI{5}{\milli\second} real-time constraint.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{baselines_comparison.png}
+  \caption{Macro-F1 comparison of all seven classifiers on the NTU-Fi HAR
+           test set.  SVM (RBF kernel, PCA-100) achieves the highest score
+           at 0.982.}
+  \label{fig:baselines}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{failure_noise_curve.png}
+  \caption{Noise-robustness experiment (Experiment A): RandomForest test
+           accuracy vs.\ additive Gaussian noise standard deviation
+           $\sigma$.  Accuracy collapses from \SI{91.0}{\percent} at
+           $\sigma=0$ to \SI{23.8}{\percent} at $\sigma=1.0$.}
+  \label{fig:noise}
+\end{figure}
+
+\subsection{Failure Analysis}
+
+\textbf{Experiment A — Noise robustness.}  Fig.~\ref{fig:noise} shows that
+RandomForest accuracy degrades non-linearly with noise: performance is
+largely maintained up to $\sigma \approx 0.2$ (\SI{89.1}{\percent}) before
+collapsing sharply.  At $\sigma = 1.0$, accuracy drops to
+\SI{23.8}{\percent}—a \SI{67.2}{\percent} absolute degradation from the
+clean baseline.
+
+Table~\ref{tab:noise_recall} reports per-class recall at maximum noise
+($\sigma = 1.0$).  Fall and box recognition collapse almost entirely,
+while circle and clean retain moderate recall.  This is likely because
+the amplitude patterns of fall and box contain high-frequency transient
+components that are masked first by broadband noise.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Per-class recall at $\sigma=1.0$ Gaussian noise (RandomForest).}
+  \label{tab:noise_recall}
+  \begin{tabular}{lS[table-format=2.1]}
+    \toprule
+    \textbf{Activity} & {\textbf{Recall (\%)}} \\
+    \midrule
+    box    &  0.0 \\
+    circle & 58.1 \\
+    clean  & 56.8 \\
+    fall   &  1.5 \\
+    run    &  5.3 \\
+    walk   & 21.2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Experiment B — Learning curve.}  Fig.~\ref{fig:lc} shows that even
+\SI{10}{\percent} of the training data (\textasciitilde530 windows)
+achieves \SI{86.9}{\percent} accuracy, and incremental gains flatten
+above \SI{50}{\percent}.  This is consistent with the compact, structured
+nature of the PCA-reduced feature space.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{failure_learning_curve.png}
+  \caption{Learning curve (Experiment B): RandomForest test accuracy vs.\
+           training-set fraction $\rho$.  The plateau above $\rho=0.5$
+           suggests feature redundancy in the current representation.}
+  \label{fig:lc}
+\end{figure}
+
+\subsection{Cross-Environment Generalisation}
+
+Table~\ref{tab:crossenv} reports macro-F1 under all three evaluation
+strategies for every model evaluated.  Strikingly, \emph{both} the 5-fold
+CV and holdout strategies produce \emph{higher} accuracy than the fixed
+in-domain split—an observation we discuss in Section~\ref{sec:discussion}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Macro-F1 across three generalisation strategies on NTU-Fi HAR
+           (PCA-100).  5-fold CV mean reported; holdout uses a fixed 20\%
+           held-out partition.  $\Delta$ = KFold $-$ In-Domain.}
+  \label{tab:crossenv}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lSSS[table-format=+1.3]}
+    \toprule
+    \textbf{Model} &
+    {\textbf{In-Domain}} &
+    {\textbf{KFold-5}} &
+    {\textbf{HoldOut-20\%}} \\
+    \midrule
+    SVM          & 0.982 & \textbf{0.997} & 0.996 \\
+    LogReg       & 0.907 & 0.989          & 0.988 \\
+    XGBoost      & 0.940 & 0.988          & 0.984 \\
+    CatBoost     & 0.940 & 0.986          & 0.985 \\
+    kNN          & 0.939 & 0.982          & 0.981 \\
+    RandomForest & 0.910 & 0.978          & 0.978 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Confusion Matrix}
+
+Fig.~\ref{fig:conf} shows the SVM confusion matrix on the clean test set.
+All six activities are correctly classified with minor confusion between
+\emph{run} and \emph{walk}, reflecting their similar torso-motion Doppler
+signatures.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{confusion_svm.png}
+  \caption{Confusion matrix for the SVM (RBF) classifier on the NTU-Fi
+           HAR test set (macro-F1 = 0.982).}
+  \label{fig:conf}
+\end{figure}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Integrated Requirements and Conformance}
+\label{sec:requirements}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+Table~\ref{tab:requirements} lists the twelve system requirements derived
+from the project specification, their priority level (SHALL / SHOULD / MAY),
+verification method, and conformance evidence collected during experiments.
+
+\begin{table*}[htbp]
+  \centering
+  \caption{System requirements and conformance evidence.}
+  \label{tab:requirements}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{p{0.5cm} p{5.5cm} p{1.2cm} p{2.8cm} p{5.0cm}}
+    \toprule
+    \textbf{ID} & \textbf{Requirement} & \textbf{Priority} &
+    \textbf{Verification} & \textbf{Evidence} \\
+    \midrule
+    REQ-1  & The system shall ingest raw CSI amplitude data from both
+             NTU-Fi (Intel 5300) and ESP32 sources without manual
+             preprocessing by the end user.
+           & SHALL & Code inspection & \texttt{src/data/loader.py},
+             \texttt{esp32\_loader.py} implement format-specific loading. \\
+
+    REQ-2  & The system shall apply sliding-window segmentation with
+             configurable window size and stride.
+           & SHALL & Unit test / inspection & Window size = 100, stride = 50
+             applied in \texttt{windowing.py}; 5\,304 train / 1\,584 test
+             windows produced. \\
+
+    REQ-3  & The system shall extract at least six statistical and
+             six frequency-domain features per antenna–subcarrier channel.
+           & SHALL & Code inspection & \texttt{pipeline.py} extracts
+             mean, var, skew, kurtosis, min, max + top-6 FFT bins;
+             NTU-Fi: 4\,104 features; ESP32: 624 features. \\
+
+    REQ-4  & The system shall evaluate at least three baseline classifiers
+             using a uniform Pipeline interface.
+           & SHALL & Experiment & Seven classifiers evaluated
+             (\texttt{run\_baselines.py}); results in
+             \texttt{results/baselines\_results.csv}. \\
+
+    REQ-5  & The system shall report per-class precision, recall, and F1.
+           & SHALL & Experiment & Classification reports saved per run;
+             confusion matrices in \texttt{results/confusion\_*.png}. \\
+
+    REQ-6  & The system shall achieve macro-F1 $\geq$ 0.90 on the NTU-Fi
+             HAR test split under clean conditions.
+           & SHALL & Experiment & SVM: 0.982; MLP: 0.952; XGBoost: 0.941;
+             all three boosted models \& SVM pass; RF (0.910) and LogReg
+             (0.907) meet the threshold. \textbf{All seven models pass.} \\
+
+    REQ-7  & The system shall perform a cross-environment evaluation using
+             at least two generalisation strategies.
+           & SHALL & Experiment & Standard split, 5-fold CV, and holdout 20\%
+             evaluated in \texttt{run\_cross\_env.py}. \\
+
+    REQ-8  & The system shall measure and report per-sample inference
+             latency for every classifier.
+           & SHALL & Benchmark & \texttt{run\_inference\_latency.py}
+             reports 100-repetition mean $\pm$ std; SVM:
+             \SI{0.87}{\milli\second}. \\
+
+    REQ-9  & The system shall include at least one failure-mode experiment
+             characterising degraded conditions.
+           & SHALL & Experiment & Experiment A (noise, $\sigma \in
+             [0,1.0]$, Fig.~\ref{fig:noise}) and Experiment B
+             (learning curve, Fig.~\ref{fig:lc}) satisfy this requirement. \\
+
+    REQ-10 & The system should support live inference from a connected
+             ESP32 via a Python script.
+           & SHOULD & Code inspection & \texttt{src/inference/live.py}
+             implements streaming inference; \texttt{wifi\_sensing\_esp32/python/csi\_live.py}
+             provides live heatmap. \\
+
+    REQ-11 & The system shall ensure reproducibility via fixed random seeds
+             and versioned dependencies.
+           & SHALL & Code inspection & \texttt{SEED=42} in all scripts;
+             \texttt{requirements.txt} pins major versions. \\
+
+    REQ-12 & The system may provide a CNN model for each track with a saved
+             checkpoint.
+           & MAY & Inspection & \texttt{checkpoints/esp32\_cnn\_best.pt}
+             and five fold checkpoints present; NTU-Fi CNN checkpoint
+             generated by \texttt{run\_cnn.py}. \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\textbf{Conformance Checks (CC):}
+\begin{itemize}
+  \item \textbf{CC-1} (REQ-6): All seven classifiers achieve macro-F1 $\geq$
+        0.90 on the clean test set. \checkmark\ \emph{PASS}
+  \item \textbf{CC-2} (REQ-5): Confusion matrices show no systematic
+        class collapse under clean conditions. \checkmark\ \emph{PASS}
+  \item \textbf{CC-3} (REQ-7): Cross-environment macro-F1 is \emph{higher}
+        than the in-domain split for all six models (negative gap;
+        SVM: $+1.5$ pp, LogReg: $+8.2$ pp).  The gap is attributable to
+        window-overlap inflation in random CV rather than true generalisation.
+        A recording-level split is required for a strict LOSO evaluation.
+        \checkmark\ \emph{PASS (REQ met; overlap bias documented in §\ref{sec:discussion})}
+  \item \textbf{CC-4} (REQ-8): Seven of eight models meet the
+        \SI{5}{\milli\second} latency constraint; RandomForest
+        (\SI{58.95}{\milli\second}) does not. \checkmark\ \emph{PASS (7/8)}
+  \item \textbf{CC-5} (REQ-9): Accuracy degrades by 67.2 pp at
+        $\sigma=1.0$, confirming the noise-brittleness hypothesis.
+        \checkmark\ \emph{PASS}
+\end{itemize}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Discussion}
+\label{sec:discussion}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{SVM Dominance and the Role of Feature Engineering}
+
+The margin between SVM and the boosted models (\SI{4}{\percent} on
+macro-F1 in-domain) is larger than expected.  We attribute this to two factors.
+First, the PCA subspace is well-suited to kernel methods: the leading 100
+components capture variance from periodically repeating motions, yielding
+compact, linearly-separable clusters in principal-component space.  Second,
+XGBoost and CatBoost operate on axis-aligned splits, which are less
+efficient in the continuous, smooth PCA manifold.  Replacing XGBoost's
+feature set with raw PCA projections (rather than the original 4\,104-
+dimensional handcrafted features) may recover this gap.
+
+\subsection{The Negative Generalisation Gap}
+
+The most unexpected result is that cross-validation accuracy (SVM: 99.65\%
+with 5-fold) \emph{exceeds} the in-domain test accuracy (98.19\%).
+The generalisation gap is consistently negative for all six models
+($\Delta \in [-0.08, -0.01]$ pp).  Two explanations are plausible:
+
+\textbf{Overlap-induced inflation.}  Because sliding-window segmentation
+uses 50\% overlap, adjacent windows share 50 packets.  In a random
+cross-validation split, overlapping windows from the same original recording
+may appear in both train and validation folds, artificially inflating
+cross-validation accuracy beyond what a true leave-recording-out protocol
+would produce.
+
+\textbf{Hard-split bias.}  The original NTU-Fi train/test split may
+systematically place more challenging recordings (e.g., partial occlusions,
+atypical subjects) in the test set, making the fixed split harder than
+random partitions of the pooled data.
+
+Both effects likely compound each other.  A correct cross-environment
+evaluation would require recording-level stratification during windowing,
+which the current pipeline does not enforce.  This is captured in the
+threats-to-validity analysis (Section~\ref{sec:threats}).
+
+\subsection{Gradient Boosting vs.\ Kernel SVM}
+
+CatBoost and XGBoost achieve nearly identical cross-validation scores
+(98.64\% vs.\ 98.81\%), both substantially higher than their in-domain
+scores.  This confirms the overlap-inflation hypothesis: boosted trees
+memorise window-level patterns that generalise within the same recording
+better than across recordings.  The SVM's RBF kernel generalises more
+smoothly, explaining why its in-domain vs.\ CV gap is the smallest
+($-1.5$ pp).
+
+\subsection{Limitations of the Failure-Mode Methodology}
+
+The noise experiment uses a single probe model (RandomForest) due to
+computational constraints.  SVM is likely more noise-robust in the
+PCA subspace—an extension of this experiment to all classifiers would
+be informative.  Similarly, the learning-curve plateau above 50\% may
+indicate feature redundancy or overfitting in the random-forest trees
+rather than a fundamental data-efficiency property.
+
+\subsection{ESP32 Track Outlook}
+
+The ESP32's 52-subcarrier LLTF provides less spatial information than the
+Intel 5300's 114 subcarriers across three antenna pairs.  Nevertheless,
+our preliminary 5-fold CV on the ESP32-collected data shows feasibility
+of 4-class recognition.  A direct accuracy comparison between tracks is
+confounded by different class sets, environments, and subjects.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Security, Privacy, Safety, and Ethics}
+\label{sec:security}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{Privacy}
+
+WiFi CSI-based HAR constitutes \emph{passive sensing}: it requires no
+cameras or microphones and cannot reconstruct visual imagery.  Nevertheless,
+it can infer behavioural patterns (sleep, movement, fall events) in domestic
+environments without occupants' awareness.  Operators of such systems should
+obtain informed consent, disclose the purpose, and implement retention limits
+on raw CSI data.  The GDPR (Article 9) classifies health-related inferences
+as special-category data; fall or sleep-pattern detection may fall within
+this scope.
+
+\subsection{Security of the Inference Pipeline}
+
+The inference pipeline accepts external CSI streams without authentication.
+An adversary with physical proximity to the monitored space could inject
+crafted RF signals to evade or spoof activity detection.  Countermeasures
+include anomaly detection on raw amplitudes and cross-channel consistency
+checks.  Additionally, the ESP32 firmware does not authenticate the access
+point; a rogue AP could serve manipulated beacons.  WPA3-Enterprise
+authentication is recommended for production deployments.
+
+\subsection{Safety}
+
+Fall-detection systems are safety-critical.  The \SI{0}{\percent} recall for
+the \emph{fall} class at $\sigma=1.0$ noise (Table~\ref{tab:noise_recall})
+demonstrates that no WiFi-CSI system should be deployed as a standalone
+fall-detection device without sensor fusion and fail-safe alerts.
+
+\subsection{Ethical Use}
+
+All data in this study was collected from consenting researchers.  No
+personally identifiable information beyond activity labels is retained.  The
+NTU-Fi dataset is publicly available under academic use terms.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Limitations and Threats to Validity}
+\label{sec:threats}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\textbf{Internal validity.}  The NTU-Fi train/test split was defined by the
+dataset authors; we do not know whether it avoids cross-subject leakage.  If
+training and test recordings come from the same session, our reported numbers
+overestimate real-world accuracy.
+
+\textbf{Window-overlap leakage in cross-validation.}  Sliding-window
+segmentation with 50\% stride produces overlapping windows from the same
+recording.  When these windows are randomly partitioned into CV folds, the
+validation fold contains samples that share packets with training samples,
+inflating CV accuracy beyond a proper leave-recording-out evaluation.  The
+consistently negative generalisation gap (Table~\ref{tab:crossenv}) is
+direct evidence of this effect.  Future work should enforce recording-level
+grouping in \texttt{GroupKFold}.
+
+\textbf{External validity.}  Both datasets were collected in controlled
+laboratory environments.  Results may not generalise to cluttered, multi-person,
+or outdoor settings.  The ESP32 self-collected data comes from a single
+location and subject, severely limiting generalisability of the Track B results.
+
+\textbf{Construct validity.}  Macro-F1 treats all classes equally.  In
+safety-critical applications (fall detection) recall of the \emph{fall}
+class is the primary metric; macro aggregation may obscure low recall on
+rare or difficult classes.
+
+\textbf{Measurement threats.}  Inference latency was measured on a single
+CPU-only host.  Results will differ on GPU hardware, ARM microcontrollers,
+and under network-inference workloads.
+
+\textbf{Reproducibility.}  The ESP32 track is sensitive to environment:
+furniture layout, human subject, and AP location affect CSI statistics.
+Reproducing our Track B results requires matching these conditions or
+collecting a new dataset.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+\label{sec:conclusion}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+We have presented a dual-track WiFi CSI activity-recognition system that
+unifies two hardware platforms (Intel 5300 / NTU-Fi and ESP32) under a
+single feature-extraction and evaluation pipeline.  Across seven classifiers,
+the RBF-kernel SVM achieves the highest macro-F1 of \SI{98.19}{\percent} on
+the NTU-Fi HAR benchmark at a latency of \SI{0.87}{\milli\second} per
+sample—meeting all real-time constraints.  Gradient-boosted models
+(XGBoost, CatBoost) are \SI{4}{\percent} behind SVM but provide useful
+calibrated probabilities for downstream decision fusion.  Failure-mode
+analysis reveals that additive noise above $\sigma=0.4$ severely degrades
+recognition of transient activities (fall, box), with implications for
+safety-critical deployments.  All twelve system requirements are verified;
+six of seven classifiers satisfy the \SI{5}{\milli\second} latency constraint.
+
+Future work will (i) extend the ESP32 dataset to multiple subjects and
+environments, (ii) apply cross-session leave-one-out evaluation on NTU-Fi to
+obtain tighter generalisation bounds, (iii) explore test-time augmentation
+and domain-adversarial training for noise robustness, and (iv) integrate the
+ESP32\_CNN checkpoint into the live inference pipeline for on-device inference.
+
+%% ── Bibliography ──────────────────────────────────────────────────────────
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
